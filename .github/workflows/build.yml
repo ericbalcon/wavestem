@@ -25,7 +25,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             native/wsdf/target
-          key: wsdf-macos-${{ hashFiles('native/wsdf/Cargo.lock', 'native/wsdf/src/*.rs') }}
+          key: wsdf-macos-${{ hashFiles('native/wsdf/Cargo.lock', 'native/wsdf/Cargo.toml', 'native/wsdf/src/*.rs', 'native/wsdf/vendor/tract-linalg/src/arm64.rs') }}
 
       - name: DeepFilterNet wrapper (Rust, universal, macOS 10.13)
         env:
@@ -171,7 +171,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             native/wsdf/target
-          key: wsdf-windows-${{ hashFiles('native/wsdf/Cargo.lock', 'native/wsdf/src/*.rs') }}
+          key: wsdf-windows-${{ hashFiles('native/wsdf/Cargo.lock', 'native/wsdf/Cargo.toml', 'native/wsdf/src/*.rs') }}
       - name: DeepFilterNet wrapper (Rust, static CRT)
         shell: pwsh
         env:

@@ -15,6 +15,8 @@ in the plugin (it would bypass the DAW track), and the page's model worker is no
   Clean artifacts (line-by-line port of `web/voice.js`; keep both identical).
 - `native/wsdf`: Rust static library around libDF (DeepFilterNet pinned to commit 7b14b89, lockfile from
   that repo: tract 0.21 / ndarray 0.15). Windows builds it with `+crt-static` (JUCE uses /MT).
+  `native/wsdf/vendor/tract-linalg` (0.21.4) is patched to never use Apple AMX: AMX kernels crash with
+  SIGILL in VMs (CI) and on Apple M4+. Keep that patch if tract is ever updated.
 - `src/plugin/PluginProcessor.cpp`: worker thread for jobs (Load, LoadBytes, Process, Vocal, Restore,
   Resnap); the audio thread reads an immutable snapshot (resampled to the host rate) through a
   try-lock only. Outputs: Mix + 4 aux stereo buses (not in Standalone). Host transport wins while

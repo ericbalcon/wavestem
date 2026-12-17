@@ -39,6 +39,7 @@ static void setParam(WaveStemProcessor& p, const juce::String& id, float v) {
 
 int main(int argc, char** argv) {
     if (argc < 3) { std::printf("usage: PipelineTest song.wav voice.wav\n"); return 2; }
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
     juce::ScopedJuceInitialiser_GUI init;
     juce::MemoryBlock state;
     {

@@ -17,3 +17,7 @@ opt-level = 3
 lto = "thin"
 panic = "unwind"
 debug = false
+
+# tract-linalg 0.21.4 (the locked version) with AMX disabled (see vendor/tract-linalg/src/arm64.rs)
+[patch.crates-io]
+tract-linalg = { path = "vendor/tract-linalg" }
