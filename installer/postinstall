@@ -1,0 +1,15 @@
+#!/bin/sh
+# WaveStem postinstall.
+# Removes old manual copies of THIS plugin only (they would shadow the new version)
+# and restarts the AU registrar. It NEVER touches the Audio Unit caches:
+# Logic revalidates only WaveStem because its version number changed.
+CONSOLE_USER=$(stat -f "%Su" /dev/console 2>/dev/null)
+if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ]; then
+  HOME_DIR=$(dscl . -read "/Users/$CONSOLE_USER" NFSHomeDirectory 2>/dev/null | awk '{print $2}')
+  if [ -n "$HOME_DIR" ]; then
+    rm -rf "$HOME_DIR/Library/Audio/Plug-Ins/Components/WaveStem.component"
+    rm -rf "$HOME_DIR/Library/Audio/Plug-Ins/VST3/WaveStem.vst3"
+  fi
+fi
+killall -9 AudioComponentRegistrar 2>/dev/null || true
+exit 0

@@ -1,0 +1,7 @@
+build/
+/build*/
+native/wsdf/target/
+models/
+web/dist/
+*.wav
+.DS_Store

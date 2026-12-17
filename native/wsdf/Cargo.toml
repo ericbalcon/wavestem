@@ -1,0 +1,19 @@
+[package]
+name = "wsdf"
+version = "0.1.0"
+edition = "2021"
+description = "WaveStem: C interface to DeepFilterNet3 with the model built in"
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+deep_filter = { git = "https://github.com/Rikorose/DeepFilterNet", rev = "7b14b895fe7fc42cab72b4a4c1e49c982bd6404b", default-features = false, features = ["tract", "default-model"] }
+ndarray = "0.15"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+panic = "unwind"
+debug = false

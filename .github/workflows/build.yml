@@ -1,0 +1,258 @@
+name: Build WaveStem
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+env:
+  ORT_VERSION: 1.16.3          # last ONNX Runtime whose x86_64 macOS build runs on Catalina (min 10.14)
+  DEMUCS_NPM: demucs@1.0.0     # htdemucs.onnx (Meta weights: personal and research use only)
+
+jobs:
+  # ---------------------------------------------------------------- macOS: universal AU/VST3/app + pkg
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache Rust build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/wsdf/target
+          key: wsdf-macos-${{ hashFiles('native/wsdf/Cargo.lock', 'native/wsdf/src/*.rs') }}
+
+      - name: DeepFilterNet wrapper (Rust, universal, macOS 10.13)
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "10.13"
+        run: |
+          set -e
+          rustup target add x86_64-apple-darwin aarch64-apple-darwin
+          cd native/wsdf
+          cargo build --release --target x86_64-apple-darwin
+          cargo build --release --target aarch64-apple-darwin
+          lipo -create target/x86_64-apple-darwin/release/libwsdf.a target/aarch64-apple-darwin/release/libwsdf.a -output libwsdf-universal.a
+          lipo -archs libwsdf-universal.a
+
+      - name: Models and ONNX Runtime
+        run: |
+          set -e
+          mkdir -p models && cd models
+          npm pack $DEMUCS_NPM >/dev/null && tar xzf demucs-*.tgz package/htdemucs.onnx && mv package/htdemucs.onnx . && rm -rf package demucs-*.tgz
+          curl -sSL -o ort.tgz https://github.com/microsoft/onnxruntime/releases/download/v$ORT_VERSION/onnxruntime-osx-universal2-$ORT_VERSION.tgz
+          tar xzf ort.tgz && cp onnxruntime-osx-universal2-$ORT_VERSION/lib/libonnxruntime.$ORT_VERSION.dylib . && rm -rf ort.tgz onnxruntime-osx-universal2-$ORT_VERSION
+          ls -la
+          lipo -archs libonnxruntime.$ORT_VERSION.dylib
+          otool -arch x86_64 -l libonnxruntime.$ORT_VERSION.dylib | awk '/LC_BUILD_VERSION|LC_VERSION_MIN_MACOSX/{f=1} f&&/minos|version/{print "ORT x86_64 minimum macOS:", $2; exit}'
+
+      - name: Configure (universal, macOS 10.13)
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=10.13 -DWSDF_LIB=$PWD/native/wsdf/libwsdf-universal.a -DWAVESTEM_PIPELINE_TEST=ON
+      - name: Build
+        run: cmake --build build --config Release --target WaveStem_AU WaveStem_VST3 WaveStem_Standalone PipelineTest -j4
+
+      - name: Check architectures and minimum macOS
+        run: |
+          set -e
+          A=build/WaveStem_artefacts/Release
+          for B in "$A/AU/WaveStem.component/Contents/MacOS/WaveStem" "$A/VST3/WaveStem.vst3/Contents/MacOS/WaveStem" "$A/Standalone/WaveStem.app/Contents/MacOS/WaveStem"; do
+            echo "== $B"; ARCHS=$(lipo -archs "$B"); echo "archs: $ARCHS"
+            echo "$ARCHS" | grep -q x86_64 || { echo "missing x86_64"; exit 1; }
+            echo "$ARCHS" | grep -q arm64 || { echo "missing arm64"; exit 1; }
+            MINOS=$(otool -arch x86_64 -l "$B" | awk '/LC_BUILD_VERSION/{f=1} f&&/minos/{print $2; exit}')
+            if [ -z "$MINOS" ]; then MINOS=$(otool -arch x86_64 -l "$B" | awk '/LC_VERSION_MIN_MACOSX/{f=1} f&&/version/{print $2; exit}'); fi
+            echo "x86_64 minimum macOS: $MINOS"
+            python3 -c "import sys; v=tuple(int(x) for x in '$MINOS'.split('.')); sys.exit(0 if v<=(10,13) else 1)" || { echo "x86_64 slice requires macOS > 10.13"; exit 1; }
+          done
+
+      - name: Ad-hoc sign
+        run: |
+          set -e
+          A=build/WaveStem_artefacts/Release
+          for B in "$A/AU/WaveStem.component" "$A/VST3/WaveStem.vst3" "$A/Standalone/WaveStem.app"; do
+            codesign --force --deep -s - "$B"
+            codesign --verify --deep --strict --verbose=2 "$B"
+          done
+          codesign --verify --verbose=2 models/libonnxruntime.$ORT_VERSION.dylib || codesign --force -s - models/libonnxruntime.$ORT_VERSION.dylib
+
+      - name: Build installer (.pkg)
+        run: |
+          set -e
+          A=build/WaveStem_artefacts/Release
+          VER=$(grep -m1 -E '^project\(WaveStem VERSION' CMakeLists.txt | sed -E 's/.*VERSION ([0-9.]+).*/\1/')
+          mkdir -p pkg/au pkg/vst3 pkg/app pkg/models pkg/scripts out
+          cp -R "$A/AU/WaveStem.component" pkg/au/
+          cp -R "$A/VST3/WaveStem.vst3" pkg/vst3/
+          cp -R "$A/Standalone/WaveStem.app" pkg/app/
+          cp models/htdemucs.onnx models/libonnxruntime.$ORT_VERSION.dylib pkg/models/
+          cp installer/postinstall pkg/scripts/postinstall && chmod +x pkg/scripts/postinstall
+          for C in au vst3 app; do
+            pkgbuild --analyze --root pkg/$C pkg/$C.plist
+            /usr/libexec/PlistBuddy -c "Add :0:BundleIsRelocatable bool false" pkg/$C.plist 2>/dev/null || /usr/libexec/PlistBuddy -c "Set :0:BundleIsRelocatable false" pkg/$C.plist
+          done
+          pkgbuild --root pkg/au --component-plist pkg/au.plist --identifier com.erictripper.wavestem.au --version $VER --install-location /Library/Audio/Plug-Ins/Components --scripts pkg/scripts pkg/au.pkg
+          pkgbuild --root pkg/vst3 --component-plist pkg/vst3.plist --identifier com.erictripper.wavestem.vst3 --version $VER --install-location /Library/Audio/Plug-Ins/VST3 pkg/vst3.pkg
+          pkgbuild --root pkg/app --component-plist pkg/app.plist --identifier com.erictripper.wavestem.app --version $VER --install-location /Applications pkg/app.pkg
+          pkgbuild --root pkg/models --identifier com.erictripper.wavestem.models --version $VER --install-location "/Library/Application Support/TripperMusic/WaveStem" pkg/models.pkg
+          productbuild --distribution installer/distribution.xml --package-path pkg "out/WaveStem-$VER-macOS.pkg"
+          cp INSTALL.md out/
+          ls -la out
+
+      - name: Install the pkg
+        run: |
+          set -e
+          sudo installer -pkg out/*.pkg -target /
+          ls -d /Library/Audio/Plug-Ins/Components/WaveStem.component /Library/Audio/Plug-Ins/VST3/WaveStem.vst3 /Applications/WaveStem.app
+          ls -la "/Library/Application Support/TripperMusic/WaveStem"
+
+      - name: Pipeline test (separate, play, export, restore) - arm64 and Intel (Rosetta)
+        run: |
+          set -e
+          python3 tests/make_test_audio.py .
+          T=build/PipelineTest_artefacts/Release/PipelineTest
+          lipo -archs $T
+          echo "==== native"; $T song.wav voice.wav
+          softwareupdate --install-rosetta --agree-to-license || true
+          echo "==== x86_64 (Rosetta), the slice Eric's Intel Mac runs"; arch -x86_64 $T song.wav voice.wav
+
+      - name: auval (native + Rosetta)
+        run: |
+          set -e
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          sleep 3
+          auval -strict -v aumu Wstm Trpm
+          arch -x86_64 auval -strict -v aumu Wstm Trpm
+
+      - name: pluginval VST3 + AU (strictness 5)
+        run: |
+          set -e
+          curl -sSL -o pv.zip https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_macOS.zip
+          unzip -q pv.zip
+          ./pluginval.app/Contents/MacOS/pluginval --strictness-level 5 --validate-in-process --validate /Library/Audio/Plug-Ins/VST3/WaveStem.vst3
+          ./pluginval.app/Contents/MacOS/pluginval --strictness-level 5 --validate-in-process --validate /Library/Audio/Plug-Ins/Components/WaveStem.component
+
+      - name: Standalone smoke test + screenshot after a separation
+        if: always()
+        run: |
+          WAVESTEM_AUTOLOAD=$PWD/song.wav /Applications/WaveStem.app/Contents/MacOS/WaveStem > sa.log 2>&1 &
+          PID=$!
+          sleep 60
+          screencapture -x out/standalone.png || true
+          if kill -0 $PID 2>/dev/null; then echo "standalone alive after 60 s"; kill $PID; else echo "STANDALONE CRASHED"; fi
+          tail -30 sa.log
+          echo "---- ui-errors.txt ----"
+          cat "$HOME/Documents/TripperMusic/WaveStem/ui-errors.txt" 2>/dev/null || echo "(no UI errors logged)"
+
+      - name: Crash reports
+        if: failure()
+        run: |
+          ls -la ~/Library/Logs/DiagnosticReports/ 2>/dev/null | tail -20
+          for f in $(ls -t ~/Library/Logs/DiagnosticReports/*.ips 2>/dev/null | head -3); do echo "==== $f"; head -c 12000 "$f"; echo; done
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: WaveStem-macOS
+          path: out/
+
+  # ---------------------------------------------------------------- Windows: VST3 + app
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache Rust build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/wsdf/target
+          key: wsdf-windows-${{ hashFiles('native/wsdf/Cargo.lock', 'native/wsdf/src/*.rs') }}
+      - name: DeepFilterNet wrapper (Rust, static CRT)
+        shell: pwsh
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          cd native/wsdf
+          cargo build --release
+          Get-ChildItem target/release/*.lib
+      - name: Models and ONNX Runtime
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force models | Out-Null
+          Set-Location models
+          npm pack $env:DEMUCS_NPM | Out-Null
+          tar xzf (Get-ChildItem demucs-*.tgz).Name package/htdemucs.onnx
+          Move-Item package/htdemucs.onnx .
+          Invoke-WebRequest -Uri "https://github.com/microsoft/onnxruntime/releases/download/v$env:ORT_VERSION/onnxruntime-win-x64-$env:ORT_VERSION.zip" -OutFile ort.zip
+          Expand-Archive ort.zip -DestinationPath ort
+          Copy-Item "ort/onnxruntime-win-x64-$env:ORT_VERSION/lib/onnxruntime.dll" .
+          Remove-Item -Recurse ort, ort.zip, package, demucs-*.tgz
+          Get-ChildItem
+      - name: WebView2 SDK (static)
+        shell: pwsh
+        run: nuget install Microsoft.Web.WebView2 -Version 1.0.1901.177 -OutputDirectory "$env:GITHUB_WORKSPACE\nuget"
+      - name: Configure
+        shell: pwsh
+        run: cmake -B build -A x64 "-DJUCE_WEBVIEW2_PACKAGE_LOCATION=$env:GITHUB_WORKSPACE\nuget" "-DWSDF_LIB=$env:GITHUB_WORKSPACE/native/wsdf/target/release/wsdf.lib" -DWAVESTEM_PIPELINE_TEST=ON
+      - name: Build
+        run: cmake --build build --config Release --target WaveStem_VST3 WaveStem_Standalone PipelineTest
+      - name: Pipeline test
+        shell: pwsh
+        run: |
+          $d = "$env:USERPROFILE\Documents\TripperMusic\WaveStem\Models"
+          New-Item -ItemType Directory -Force $d | Out-Null
+          Copy-Item models/* $d
+          python tests/make_test_audio.py .
+          build\PipelineTest_artefacts\Release\PipelineTest.exe song.wav voice.wav
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: pluginval VST3 (strictness 5)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Windows.zip -OutFile pv.zip
+          Expand-Archive pv.zip -DestinationPath pv
+          .\pv\pluginval.exe --strictness-level 5 --validate-in-process --validate "build\WaveStem_artefacts\Release\VST3\WaveStem.vst3" | Select-Object -Last 8
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Standalone smoke test
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "build\WaveStem_artefacts\Release\Standalone\WaveStem.exe" -PassThru
+          Start-Sleep -Seconds 15
+          if ($p.HasExited) { Write-Host "STANDALONE EXITED with code $($p.ExitCode)"; exit 1 } else { Write-Host "standalone alive after 15 s"; Stop-Process -Id $p.Id }
+          Get-Content "$env:USERPROFILE\Documents\TripperMusic\WaveStem\ui-errors.txt" -ErrorAction SilentlyContinue
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force "out\WaveStem Data" | Out-Null
+          Copy-Item -Recurse "build\WaveStem_artefacts\Release\VST3\WaveStem.vst3" out\
+          Copy-Item "build\WaveStem_artefacts\Release\Standalone\WaveStem.exe" out\
+          Copy-Item models\htdemucs.onnx, models\onnxruntime.dll "out\WaveStem Data\"
+          Copy-Item installer\install-windows.bat out\
+          Copy-Item INSTALL.md out\
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WaveStem-Windows
+          path: out/
+
+  # ---------------------------------------------------------------- Release on tags
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [macos, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+      - name: Zip
+        run: |
+          cd WaveStem-macOS && zip -r ../WaveStem-macOS.zip . && cd ..
+          cd WaveStem-Windows && zip -r ../WaveStem-Windows.zip . && cd ..
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            WaveStem-macOS.zip
+            WaveStem-Windows.zip

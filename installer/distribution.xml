@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="1">
+  <title>WaveStem</title>
+  <organization>com.erictripper</organization>
+  <options customize="allow" require-scripts="false" hostArchitectures="x86_64,arm64"/>
+  <allowed-os-versions><os-version min="10.13"/></allowed-os-versions>
+  <choices-outline>
+    <line choice="models"/><line choice="au"/><line choice="vst3"/><line choice="app"/>
+  </choices-outline>
+  <choice id="models" title="Models (stem separation, required)" enabled="false" selected="true"><pkg-ref id="com.erictripper.wavestem.models"/></choice>
+  <choice id="au" title="Audio Unit (Logic, GarageBand...)"><pkg-ref id="com.erictripper.wavestem.au"/></choice>
+  <choice id="vst3" title="VST3"><pkg-ref id="com.erictripper.wavestem.vst3"/></choice>
+  <choice id="app" title="Standalone application"><pkg-ref id="com.erictripper.wavestem.app"/></choice>
+  <pkg-ref id="com.erictripper.wavestem.models">models.pkg</pkg-ref>
+  <pkg-ref id="com.erictripper.wavestem.au">au.pkg</pkg-ref>
+  <pkg-ref id="com.erictripper.wavestem.vst3">vst3.pkg</pkg-ref>
+  <pkg-ref id="com.erictripper.wavestem.app">app.pkg</pkg-ref>
+</installer-gui-script>
